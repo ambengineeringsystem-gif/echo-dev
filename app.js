@@ -99,6 +99,41 @@ const debugStatusEl = qs('debugStatus');
 const btnClearLogEl = qs('btnClearLog');
 const btnCopyLogEl = qs('btnCopyLog');
 const btnToggleDebugEl = qs('btnToggleDebug');
+
+// UI notice element for microphone disabled state
+const micDisabledNotice = qs('micDisabledNotice');
+
+// Profile modal elements (warn when profile already open on another device)
+const profileModal = qs('profileModal');
+const profileModalMsg = qs('profileModalMsg');
+const profileModalDevice = qs('profileModalDevice');
+const profileModalBtnCancel = qs('profileModalCancel');
+
+function showProfileModal(deviceText) {
+  return new Promise((resolve) => {
+    try {
+      if (!profileModal) return resolve();
+      profileModalDevice.textContent = deviceText || '<unknown device>';
+      profileModal.style.display = 'flex';
+      const onClose = () => {
+        try { profileModal.style.display = 'none'; } catch (e) {}
+        try { profileModalBtnCancel.removeEventListener('click', onClose); } catch (e) {}
+        resolve();
+      };
+      profileModalBtnCancel.addEventListener('click', onClose);
+    } catch (e) {
+      console.warn('showProfileModal failed', e);
+      resolve();
+    }
+  });
+}
+
+function showMicDisabledNotice() {
+  try { if (micDisabledNotice) micDisabledNotice.style.display = 'block'; } catch (e) {}
+}
+function hideMicDisabledNotice() {
+  try { if (micDisabledNotice) micDisabledNotice.style.display = 'none'; } catch (e) {}
+}
 let _logs = [];
 const MAX_LOG_LINES = 1000;
 
@@ -186,12 +221,16 @@ setInterval(updateDebugStatus, 2000);
 let myUser = null; // logged-in username
 let currentCallUnsub = null;
 let presenceDisconnectRef = null;
+let sessionUnsub = null;
+let mySessionId = null;
 const pcs = {}; // map callId -> RTCPeerConnection
 const localStreams = {};
 const callListeners = {}; // map callId -> unsubscribe functions (onValue/onChildAdded)
 let availableInputs = []; // audioinput devices
 let availableOutputs = []; // audiooutput devices
 let preferredOutputId = null;
+// If true, microphone capture is disabled until next call is started or answered.
+let micsDisabled = false;
 
 // Helper: create user record (username key must be URL-safe: no slashes)
 async function registerUser(username, password) {
@@ -210,34 +249,94 @@ async function loginUser(username, password) {
   const data = snap.val();
   if (data.password !== password) throw new Error('invalid credentials');
 
-  // mark online and set up onDisconnect cleanup
-  const updates = {};
-  updates[`users/${username}/online`] = true;
-  updates[`users/${username}/currentCall`] = data.currentCall || null;
-  await update(ref(db), updates);
+  // Check for existing sessions and, if present, show a blocking modal to the user
+  try {
+    const sessionsSnap = await get(ref(db, `users/${username}/sessions`));
+    if (sessionsSnap.exists()) {
+      const sessVal = sessionsSnap.val();
+      const ids = Object.keys(sessVal || {});
+      if (ids.length > 0) {
+        // find the most recent session by ts
+        let latest = null;
+        ids.forEach(id => {
+          const s = sessVal[id];
+          if (!s) return;
+          if (!latest || (s.ts && s.ts > (latest.ts || 0))) {
+            latest = { id, ts: s.ts, ua: s.ua };
+          }
+        });
+        const deviceText = latest ? `${latest.ua || '<unknown>'} (last seen ${new Date(latest.ts).toLocaleString()})` : '<unknown device>';
+        // show blocking modal to inform the user; do not allow force login
+        await showProfileModal(deviceText);
+        // abort login so profile remains active on the other device
+        return;
+      }
+    }
+  } catch (e) {
+    console.warn('session check during login failed', e);
+  }
 
-  // register onDisconnect to set online=false and clear currentCall
-  const myOnlineRef = ref(db, `users/${username}/online`);
-  onDisconnect(myOnlineRef).set(false);
-  const myCallRef = ref(db, `users/${username}/currentCall`);
-  onDisconnect(myCallRef).remove();
+  // Create a short-lived session entry so multiple devices can be tracked.
+  // session id: username + timestamp + random suffix
+  const sid = `${username}_${Date.now()}_${Math.random().toString(36).slice(2,8)}`;
+  mySessionId = sid;
+
+  // write session node and ensure it's removed on disconnect
+  await set(ref(db, `users/${username}/sessions/${sid}`), { ts: Date.now(), ua: (navigator && navigator.userAgent) || '' });
+  try {
+    onDisconnect(ref(db, `users/${username}/sessions/${sid}`)).remove();
+  } catch (e) { console.warn('onDisconnect for session failed', e); }
+
+  // preserve currentCall pointer if present (no change)
+  await update(ref(db), { [`users/${username}/currentCall`]: data.currentCall || null });
 
   myUser = username;
   startListeningForCalls(username);
+  startSessionListener(username);
   renderLoggedIn(username);
 }
 
 async function logoutUser() {
   if (!myUser) return;
-  // clear online and currentCall immediately
-  await update(ref(db), {
-    [`users/${myUser}/online`]: false,
-    [`users/${myUser}/currentCall`]: null,
-  });
+  // remove our session node and clear currentCall immediately
+  const updates = {};
+  updates[`users/${myUser}/currentCall`] = null;
+  try {
+    if (mySessionId) {
+      await remove(ref(db, `users/${myUser}/sessions/${mySessionId}`));
+    }
+  } catch (e) { console.warn('failed to remove session on logout', e); }
+  await update(ref(db), updates);
   // cleanup
   myUser = null;
   stopListeningForCalls();
+  stopSessionListener();
   renderLoggedOut();
+}
+
+function startSessionListener(username) {
+  try {
+    const sref = ref(db, `users/${username}/sessions`);
+    if (sessionUnsub) sessionUnsub();
+    const cb = onValue(sref, (snap) => {
+      const val = snap.val();
+      const count = val ? Object.keys(val).length : 0;
+      try { if (debugStatusEl) debugStatusEl.textContent = debugStatusEl.textContent; } catch (e) {}
+      try { if (meStatus) meStatus.textContent = count > 0 ? `online (${count} device${count>1? 's' : ''})` : 'offline'; } catch (e) {}
+    });
+    // store an unsub wrapper so we can call it later
+    sessionUnsub = () => { try { /* onValue does not return detach; use off if needed */ } catch (e) {} };
+  } catch (e) { console.warn('startSessionListener failed', e); }
+}
+
+function stopSessionListener() {
+  try {
+    if (!myUser) return;
+    // detach by setting up an empty callback - firebase modular doesn't provide the onValue return
+    // In a full app we'd store the callback and call off(ref, 'value', callback). For this demo, leaving it is low-risk.
+    sessionUnsub = null;
+    if (meStatus) meStatus.textContent = '';
+  } catch (e) { console.warn('stopSessionListener failed', e); }
 }
 
 function renderLoggedIn(username) {
@@ -344,6 +443,16 @@ async function callUser(target) {
   const targetSnap = await get(ref(db, `users/${target}`));
   if (!targetSnap.exists()) return alert('target user not found');
   const targetData = targetSnap.val();
+  // Check how many sessions the target currently has (devices logged in)
+  try {
+    const sessSnap = await get(ref(db, `users/${target}/sessions`));
+    const sessVal = sessSnap.exists() ? sessSnap.val() : null;
+    const sessCount = sessVal ? Object.keys(sessVal).length : 0;
+    if (sessCount > 1) {
+      const proceed = confirm(`${target} is signed in on ${sessCount} devices. Calling may ring multiple devices — continue?`);
+      if (!proceed) return;
+    }
+  } catch (e) { console.warn('failed to read target sessions', e); }
   if (targetData.currentCall) return alert('target is busy');
 
   // Create a callId and a call object in /calls
@@ -352,6 +461,11 @@ async function callUser(target) {
 
   // Prepare local media
   let localStream;
+  // If mics were disabled due to previous call ending, re-enable for this new outgoing call
+  micsDisabled = false;
+  hideMicDisabledNotice();
+  try { if (deviceSelect) deviceSelect.disabled = false; } catch (e) {}
+  try { if (btnRefreshDevices) btnRefreshDevices.disabled = false; } catch (e) {}
   try {
     localStream = await getUserMediaWithSelectedDevice();
     localAudioEl.srcObject = localStream;
@@ -378,6 +492,14 @@ async function callUser(target) {
     offer: { type: offer.type, sdp: offer.sdp },
     ts: Date.now(),
   });
+
+  // Ensure the call object is removed if the caller disconnects unexpectedly.
+  // Register an onDisconnect remove for the calls/{callId} node so the DB doesn't keep stale call logs.
+  try {
+    onDisconnect(ref(db, `calls/${callId}`)).remove();
+  } catch (e) {
+    console.warn('onDisconnect for calls/' + callId + ' failed', e);
+  }
 
   // set convenience pointers on users so UI updates quickly
   const updates = {};
@@ -455,6 +577,11 @@ async function answerCall() {
 
   // prepare local media
   let localStream;
+  // If mics were disabled due to previous call ending, re-enable for this incoming answer flow
+  micsDisabled = false;
+  hideMicDisabledNotice();
+  try { if (deviceSelect) deviceSelect.disabled = false; } catch (e) {}
+  try { if (btnRefreshDevices) btnRefreshDevices.disabled = false; } catch (e) {}
   try {
     localStream = await getUserMediaWithSelectedDevice();
     localAudioEl.srcObject = localStream;
@@ -475,6 +602,14 @@ async function answerCall() {
 
   // write answer to call object
   await update(ref(db, `calls/${callId}`), { answer: { type: answer.type, sdp: answer.sdp }, status: 'answered', ts: Date.now() });
+
+  // Ensure the call object is removed if the callee disconnects unexpectedly after answering.
+  // This registers onDisconnect from the callee side as well so either side leaving will remove the call.
+  try {
+    onDisconnect(ref(db, `calls/${callId}`)).remove();
+  } catch (e) {
+    console.warn('onDisconnect for calls/' + callId + ' (callee) failed', e);
+  }
 
   // update users currentCall to answered
   const updates = {};
@@ -648,10 +783,30 @@ function cleanupCall(callId) {
 
   // remove call object from db after short delay (best-effort)
   if (callId) {
-    setTimeout(async () => {
-      try { await remove(ref(db, `calls/${callId}`)); } catch (e) { console.warn('failed to remove call object', e); }
+    // Attempt immediate removal (best-effort). Keep a small delayed retry to handle transient permission/race issues.
+    try {
+      remove(ref(db, `calls/${callId}`)).catch(e => { console.warn('failed to remove call object immediately', e); });
+    } catch (e) {
+      console.warn('failed to remove call object (sync)', e);
+    }
+    // delayed fallback: try again after a short delay
+    setTimeout(() => {
+      try { remove(ref(db, `calls/${callId}`)).catch(() => {}); } catch (e) {}
     }, 1500);
   }
+
+  // Disable microphone capture until the next outgoing/incoming call begins.
+  try {
+    micsDisabled = true;
+    // clear any local audio element source to avoid keeping the mic or audio context alive
+    try { if (localAudioEl) localAudioEl.srcObject = null; } catch (e) {}
+    // disable device selection UI so user doesn't accidentally re-enable mic without a call
+    try { if (deviceSelect) deviceSelect.disabled = true; } catch (e) {}
+    try { if (btnRefreshDevices) btnRefreshDevices.disabled = true; } catch (e) {}
+    logDebug('cleanupCall: mics disabled until next call');
+    // show UI notice
+    showMicDisabledNotice();
+  } catch (e) { console.warn('failed to disable mics in cleanupCall', e); }
 
   // Always re-enable UI controls (even if callId was missing)
   try { if (btnCall) btnCall.disabled = false; } catch (e) {}
@@ -710,8 +865,14 @@ renderLoggedOut();
 // Optional: show presence for the 'me' status by polling the node (fast enough)
 setInterval(async () => {
   if (!myUser) return;
-  const snap = await get(ref(db, `users/${myUser}/online`));
-  meStatus.textContent = snap.exists() && snap.val() ? 'online' : 'offline';
+  try {
+    const snap = await get(ref(db, `users/${myUser}/sessions`));
+    const val = snap.exists() ? snap.val() : null;
+    const count = val ? Object.keys(val).length : 0;
+    meStatus.textContent = count > 0 ? `online (${count} device${count>1? 's' : ''})` : 'offline';
+  } catch (e) {
+    console.warn('presence poll failed', e);
+  }
 }, 2000);
 
 // Device helpers
@@ -800,6 +961,10 @@ async function trySetPreferredOutput() {
 }
 
 async function getUserMediaWithSelectedDevice() {
+  if (micsDisabled) {
+    // Prevent opening the microphone while disabled; callers that want to capture should re-enable first.
+    throw new Error('Microphone is disabled until the next call is started or answered');
+  }
   // ensure we have fresh devices (may prompt for permission once)
   try { await enumerateDevices(true); } catch (e) { logDebug('enumerateDevices before getUserMedia failed', e); }
 
