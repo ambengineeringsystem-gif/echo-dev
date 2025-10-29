@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Realtime Call Signaling (Firebase)</title>
+  <style>
+    body{font-family:system-ui,Segoe UI,Arial;margin:20px}
+    .card{border:1px solid #ddd;padding:16px;border-radius:8px;max-width:560px}
+    input,button{padding:8px;margin:6px 0;width:100%;box-sizing:border-box}
+    #controls{display:none}
+    .row{display:flex;gap:8px}
+    .small{width:120px}
+    .status{font-weight:600;margin-left:8px}
+    #incoming{display:none;margin-top:12px}
+    #callbox{display:none;margin-top:12px}
+    /* debug panel collapsed state */
+    #debugPanel.collapsed{width:46px;height:46px;padding:6px;overflow:visible}
+    #debugPanel.collapsed #debugStatus, #debugPanel.collapsed #debugLog, #debugPanel.collapsed #btnClearLog, #debugPanel.collapsed #btnCopyLog{display:none}
+    #debugPanel .toggleBtn{display:inline-block;margin-right:6px}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>Realtime Call Signaling</h2>
+
+    <div id="auth">
+      <label>Username</label>
+      <input id="username" placeholder="choose a username (no spaces)" />
+      <label>Password</label>
+      <input id="password" type="password" placeholder="password" />
+      <div class="row">
+        <button id="btnRegister">Register</button>
+        <button id="btnLogin">Login</button>
+      </div>
+    </div>
+
+    <div id="controls">
+      <div class="row">
+        <div style="flex:1">
+          <label>Call user (username)</label>
+          <input id="targetUser" placeholder="username to call" />
+        </div>
+        <div style="width:120px">
+          <label>&nbsp;</label>
+          <button id="btnCall">Call</button>
+        </div>
+      </div>
+
+      <div style="margin-top:8px">
+        <label for="deviceSelect">Microphone device</label>
+        <div class="row">
+          <select id="deviceSelect" style="flex:1"></select>
+          <button id="btnRefreshDevices" class="small">Refresh</button>
+        </div>
+        <div style="font-size:12px;color:#666;margin-top:6px">If no device appears, make sure the page is served over <strong>https</strong> or <strong>http://localhost</strong> and that your browser and OS allow microphone access.</div>
+      </div>
+
+      <div style="margin-top:8px">My user: <span id="me"></span> <span class="status" id="meStatus"></span></div>
+      <div id="callbox">
+        <div>Call status: <span id="callStatus"></span></div>
+        <div id="callActions" style="margin-top:8px"></div>
+      </div>
+
+      <div id="incoming">
+        <div><strong>Incoming call from <span id="callerName"></span></strong></div>
+        <div style="margin-top:8px" class="row">
+          <button id="btnAnswer">Answer</button>
+          <button id="btnDecline">Decline</button>
+        </div>
+      </div>
+
+      <div style="margin-top:12px">
+        <button id="btnLogout">Logout / Disconnect</button>
+      </div>
+
+    </div>
+
+    <hr />
+    <div style="font-size:12px;color:#555">
+      This is a lightweight signalling demo only — it does not carry audio/video media. It demonstrates fast realtime call signalling using Firebase Realtime Database. See README for details.
+    </div>
+  </div>
+
+  <!-- Audio elements for local preview and remote audio -->
+  <audio id="localAudio" autoplay muted playsinline style="display:none"></audio>
+  <audio id="remoteAudio" autoplay playsinline></audio>
+
+  <!-- Debug panel -->
+  <div id="debugPanel" style="position:fixed;right:12px;bottom:12px;width:320px;max-height:45vh;overflow:auto;background:#111;color:#eee;border-radius:8px;padding:10px;font-size:12px;box-shadow:0 6px 18px rgba(0,0,0,0.2)">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+      <strong style="font-size:13px">Debug</strong>
+      <div>
+        <button id="btnToggleDebug" class="toggleBtn" title="Toggle debug panel">Hide</button>
+        <button id="btnClearLog" style="margin-right:6px">Clear</button>
+        <button id="btnCopyLog">Copy</button>
+      </div>
+    </div>
+    <div id="debugStatus" style="font-size:11px;line-height:1.3;color:#ddd;margin-bottom:8px;max-height:100px;overflow:auto"></div>
+    <textarea id="debugLog" readonly style="width:100%;height:180px;background:#000;color:#0f0;border:1px solid #333;padding:6px;font-family:monospace;font-size:12px"></textarea>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
