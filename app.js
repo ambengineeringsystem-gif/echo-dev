@@ -678,6 +678,37 @@ function createPeerConnection(callId, isCaller = false) {
     trySetPreferredOutput().catch(e => { console.warn('set preferred output failed', e); logDebug('setPreferredOutput failed', e); });
   };
 
+  // monitor ICE and connection state for debugging and UI
+  pc.oniceconnectionstatechange = () => {
+    try {
+      const state = pc.iceConnectionState;
+      logDebug('pc.oniceconnectionstatechange', 'call=' + callId, state);
+      if (callStatus) callStatus.textContent = `ICE: ${state}`;
+      // if ICE failed, suggest using a TURN server
+      if (state === 'failed' || state === 'disconnected') {
+        logDebug('pc ICE failed or disconnected — consider adding a TURN server for better connectivity');
+      }
+    } catch (e) { console.warn('oniceconnectionstatechange handler failed', e); }
+  };
+
+  pc.onconnectionstatechange = () => {
+    try {
+      const state = pc.connectionState || pc.iceConnectionState;
+      logDebug('pc.onconnectionstatechange', 'call=' + callId, state);
+      if (callStatus) callStatus.textContent = `Conn: ${state}`;
+      if (state === 'connected' || state === 'completed') {
+        // clear any transient dialing status
+        if (callStatus && callStatus.textContent && callStatus.textContent.toLowerCase().includes('dialing')) {
+          callStatus.textContent = 'In call';
+        }
+      }
+    } catch (e) { console.warn('onconnectionstatechange handler failed', e); }
+  };
+
+  pc.onicecandidateerror = (ev) => {
+    try { logDebug('pc.onicecandidateerror', ev); } catch (e) {}
+  };
+
   pc.onicecandidate = (ev) => {
     if (ev.candidate) {
       logDebug('pc.onicecandidate', 'call=' + callId, ev.candidate && ev.candidate.candidate ? ev.candidate.candidate.substring(0,80) : '[candidate]');
@@ -734,13 +765,16 @@ function attachCallListeners(callId) {
       // ignore our own candidate list (we don't need to re-add our own ICE candidates)
       if (userKey === myUser) return;
       // each userCandidates is an object of pushed items
-      Object.values(userCandidates).forEach(async (entry) => {
-        if (!entry || !entry.candidate) return;
-        const pc = pcs[callId];
-        if (!pc) return;
-        try {
-          await pc.addIceCandidate(entry.candidate);
-        } catch (e) { console.warn('addIceCandidate failed', e); }
+      Object.entries(userCandidates).forEach(([k, entry]) => {
+        (async () => {
+          if (!entry || !entry.candidate) return;
+          const pc = pcs[callId];
+          if (!pc) return;
+          try {
+            logDebug('received remote candidate', 'user=' + userKey, 'key=' + k, entry.candidate && entry.candidate.candidate ? entry.candidate.candidate.substring(0,80) : '[candidate]');
+            await pc.addIceCandidate(entry.candidate);
+          } catch (e) { console.warn('addIceCandidate failed', e); logDebug('addIceCandidate failed', e); }
+        })();
       });
     });
     answers.push(unsubCandidates);
